@@ -143,6 +143,19 @@ Public Sub ConfigOutline(parTarget As Paragraph)
     '左揃えにしたほうが、インデントを解除した時の処理が簡単なのですが、文字間隔を揃えることを優先しています。
     'アウトライン番号を格納する変数を宣言する
     Dim x As Long
+    '番号書式から外すレベルを格納する変数を宣言する
+    Dim k As Long
+    '番号書式を格納する変数を宣言する
+    Dim strNumberFormat As String
+    'いちばん上の見出しレベルを格納する変数を宣言する
+    Dim lngTopLevel As Long
+
+    '#いちばん上の見出しレベルを把握する
+    '技術文書のように、上のレベルの番号をつなげる書式（「%1.%2.」）の場合だけ調べます。
+    lngTopLevel = 1
+    If InStr(Variables.varNumberFormats(2), "%1.") > 0 Then
+        lngTopLevel = GetTopHeadingLevel()
+    End If
 
     '#アウトラインを設定する
     '見出しレベル1から9までのアウトラインを順次に設定します。
@@ -151,8 +164,15 @@ Public Sub ConfigOutline(parTarget As Paragraph)
         With ListGalleries(wdOutlineNumberGallery).ListTemplates(1).ListLevels(x)
             '番号の後に挿入する文字を設定する
             .TrailingCharacter = wdTrailingNone
-            '番号書式（変数で設定）を設定する
-            .NumberFormat = Variables.varNumberFormats(x)
+            '番号書式（変数で設定）を把握する
+            strNumberFormat = Variables.varNumberFormats(x)
+            'いちばん上の見出しよりも上のレベルの番号を外す
+            '外さないと、「##」から始まる文書で、存在しないレベル1の番号が補われ、「1.」ではなく「1.1.」になります。
+            For k = 1 To lngTopLevel - 1
+                If k < x Then strNumberFormat = Replace(strNumberFormat, "%" & k & ".", "")
+            Next k
+            '番号書式を設定する
+            .NumberFormat = strNumberFormat
             '番号のスタイル（変数で設定）を設定する
             .NumberStyle = Variables.varNumberStyles(x)
             '行の配置を設定する（左揃えでは全角数字と「（」を用いた際に文字間隔が揃いません。）
@@ -227,3 +247,73 @@ Public Sub ConfigOutline(parTarget As Paragraph)
 'アウトラインを設定するプロシージャを終了する
 End Sub
 
+'==================================================================================================
+' 概要:         文書全体の中で、いちばん上の見出しのレベルを調べます。
+'               見出しスタイルは1つの番号書式を文書全体で共有するため、セクションごとには分けません。
+'               （分けると、「##」から始まるセクションの書式が、「#」から始まるセクションにも及びます）
+'               見出しスタイルの段落と、まだ変換していないマークダウンの見出しの両方を対象とします。
+'               右揃えの段落より後のマークダウンは、アウトラインに変換されないため対象としません。
+' 戻り値:       Long - 見出しのレベル（1から9）。見出しがない場合は 1
+'==================================================================================================
+'いちばん上の見出しレベルを調べる関数
+Private Function GetTopHeadingLevel() As Long
+    Dim sec As Section ' セクションオブジェクト
+    Dim par As Paragraph ' 段落オブジェクト
+    Dim strStyle As String ' スタイル名
+    Dim strText As String ' 段落内テキスト
+    Dim lngLevel As Long ' 段落の見出しレベル（見出しでない場合は0）
+    Dim lngTopLevel As Long ' いちばん上の見出しレベル（見つかるまでは0）
+    Dim blnAfterHeading As Boolean ' 見出しフラグ（最初の見出しまたはリストを過ぎたか）
+    Dim blnAfterAlignRight As Boolean ' 右揃えフラグ
+
+    'すべてのセクションを繰り返す
+    For Each sec In ActiveDocument.Sections
+        '見出しフラグと右揃えフラグを解除する
+        blnAfterHeading = False
+        blnAfterAlignRight = False
+
+        'セクション内のすべての段落を繰り返す
+        For Each par In sec.Range.Paragraphs
+            strStyle = par.Style.NameLocal
+            strText = par.Range.Text
+            lngLevel = 0
+
+            'スタイルが「見出し」の場合
+            If Left(strStyle, 3) = "見出し" Then
+                lngLevel = Val(Right$(strStyle, 1))
+                blnAfterHeading = True
+            '右揃えの段落より前で、目次ではない場合
+            ElseIf Not blnAfterAlignRight And Left(strStyle, 2) <> "目次" Then
+                '行頭のマークダウン記号の数を見出しレベルとする（最大9）
+                Do While lngLevel < 9 And Mid$(strText, lngLevel + 1, 1) = strHead
+                    lngLevel = lngLevel + 1
+                Loop
+                '見出しまたはリストの場合は、見出しフラグを設定する
+                If lngLevel > 0 Or strStyle = "リスト段落" Or Left(strText, 1) = strList Or _
+                   basConvert.GetNumListLength(strText) > 0 Then blnAfterHeading = True
+                '最初の見出しまたはリスト以降に右揃えの段落がある場合は、そこで変換が止まる（basConvert と同じ判定）
+                If blnStopAfter And blnAfterHeading And strStyle <> "行間詰め" And _
+                   par.Format.alignment = wdAlignParagraphRight Then
+                    blnAfterAlignRight = True
+                    lngLevel = 0
+                End If
+            End If
+
+            'より上のレベルの見出しが見つかった場合は、記録する
+            If lngLevel > 0 And (lngTopLevel = 0 Or lngLevel < lngTopLevel) Then lngTopLevel = lngLevel
+            'レベル1が見つかった場合は、繰り返しを終了する
+            If lngTopLevel = 1 Then Exit For
+        Next par
+        'レベル1が見つかった場合は、繰り返しを終了する
+        If lngTopLevel = 1 Then Exit For
+    Next sec
+
+    '見出しがない場合は、レベル1とする
+    If lngTopLevel = 0 Then lngTopLevel = 1
+    GetTopHeadingLevel = lngTopLevel
+
+    'オブジェクト変数を解放する
+    Set par = Nothing
+    Set sec = Nothing
+'いちばん上の見出しレベルを調べる関数を終了する
+End Function
